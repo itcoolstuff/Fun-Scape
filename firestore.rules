@@ -1,0 +1,230 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Validation Blueprint: TourVenue
+    function isValidTourVenue(data) {
+      return data.keys().hasAll([
+        'ownerId', 'ownerName', 'name', 'category', 'barcodeCode',
+        'placeId', 'address', 'lat', 'lng', 'description',
+        'mediaType', 'sceneCount', 'scenes', 'isPublished',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'ownerName', 'name', 'category', 'barcodeCode',
+        'placeId', 'address', 'lat', 'lng', 'description',
+        'mediaType', 'sceneCount', 'scenes', 'isPublished',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+      && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+      && data.category in ['bar', 'hotel', 'restaurant']
+      && data.barcodeCode is string && data.barcodeCode.size() >= 3 && data.barcodeCode.size() <= 128
+      && data.placeId is string && data.placeId.size() <= 128
+      && data.address is string && data.address.size() <= 200
+      && data.lat is number && data.lat >= -90 && data.lat <= 90
+      && data.lng is number && data.lng >= -180 && data.lng <= 180
+      && data.description is string && data.description.size() <= 600
+      && data.mediaType in ['photo', 'video']
+      && data.sceneCount is number && data.sceneCount >= 1 && data.sceneCount <= 8
+      && data.scenes is list && data.scenes.size() >= 1 && data.scenes.size() <= 8
+      && data.scenes[0] is map
+      && data.isPublished is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: VenueEvent
+    function isValidVenueEvent(data) {
+      return data.keys().hasAll([
+        'ownerId', 'venueId', 'venueName', 'venueCategory', 'title',
+        'description', 'eventType', 'startTime', 'endTime',
+        'isHappeningNow', 'isPublished', 'capacity', 'spotsRemaining',
+        'dressCode', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'venueId', 'venueName', 'venueCategory', 'title',
+        'description', 'eventType', 'startTime', 'endTime',
+        'isHappeningNow', 'isPublished', 'capacity', 'spotsRemaining',
+        'dressCode', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.venueId is string && data.venueId.size() >= 2 && data.venueId.size() <= 128
+      && data.venueName is string && data.venueName.size() >= 2 && data.venueName.size() <= 120
+      && data.venueCategory in ['bar', 'hotel', 'restaurant']
+      && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+      && data.description is string && data.description.size() <= 500
+      && data.eventType in ['Live Music', 'Chef Tasting', 'Rooftop DJ', 'Mixology Night', 'Wine Pairing', 'Private Gala']
+      && data.startTime is string && data.startTime.size() >= 1 && data.startTime.size() <= 64
+      && data.endTime is string && data.endTime.size() >= 1 && data.endTime.size() <= 64
+      && data.isHappeningNow is bool
+      && data.isPublished is bool
+      && data.capacity is number && data.capacity >= 1 && data.capacity <= 2000
+      && data.spotsRemaining is number && data.spotsRemaining >= 0 && data.spotsRemaining <= data.capacity
+      && data.dressCode is string && data.dressCode.size() <= 60
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Reservation
+    function isValidReservation(data) {
+      return data.keys().hasAll([
+        'userId', 'venueOwnerId', 'venueId', 'venueName', 'venueCategory',
+        'guestName', 'guestEmail', 'partySize', 'date', 'timeSlot',
+        'seatingArea', 'specialRequests', 'tableAssignment', 'status',
+        'confirmationCode', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'venueOwnerId', 'venueId', 'venueName', 'venueCategory',
+        'guestName', 'guestEmail', 'partySize', 'date', 'timeSlot',
+        'seatingArea', 'specialRequests', 'tableAssignment', 'status',
+        'confirmationCode', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.venueOwnerId is string && data.venueOwnerId.size() >= 2 && data.venueOwnerId.size() <= 128
+      && data.venueId is string && data.venueId.size() >= 2 && data.venueId.size() <= 128
+      && data.venueName is string && data.venueName.size() >= 2 && data.venueName.size() <= 120
+      && data.venueCategory in ['bar', 'hotel', 'restaurant']
+      && data.guestName is string && data.guestName.size() >= 2 && data.guestName.size() <= 80
+      && data.guestEmail is string && data.guestEmail.size() >= 5 && data.guestEmail.size() <= 120
+      && data.partySize is number && data.partySize >= 1 && data.partySize <= 24
+      && data.date is string && data.date.size() >= 4 && data.date.size() <= 32
+      && data.timeSlot is string && data.timeSlot.size() >= 2 && data.timeSlot.size() <= 32
+      && data.seatingArea is string && data.seatingArea.size() >= 2 && data.seatingArea.size() <= 80
+      && data.specialRequests is string && data.specialRequests.size() <= 300
+      && data.tableAssignment is string && data.tableAssignment.size() <= 40
+      && data.status in ['confirmed', 'cancelled', 'completed']
+      && data.confirmationCode is string && data.confirmationCode.size() >= 4 && data.confirmationCode.size() <= 32
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    match /tour_venues/{venueId} {
+      allow get: if isValidId(venueId) && (
+        existing().isPublished == true ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if existing().isPublished == true || (isSignedIn() && existing().ownerId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(venueId)
+        && isValidTourVenue(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(venueId)
+        && isValidTourVenue(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'barcodeCode', 'placeId', 'address',
+          'lat', 'lng', 'description', 'mediaType', 'sceneCount',
+          'scenes', 'isPublished', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified()
+        && isValidId(venueId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /venue_events/{eventId} {
+      allow get: if isValidId(eventId) && (
+        existing().isPublished == true ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if existing().isPublished == true || (isSignedIn() && existing().ownerId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(eventId)
+        && isValidVenueEvent(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(eventId)
+        && isValidVenueEvent(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'eventType', 'startTime', 'endTime',
+          'isHappeningNow', 'isPublished', 'capacity', 'spotsRemaining',
+          'dressCode', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified()
+        && isValidId(eventId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /reservations/{reservationId} {
+      allow get: if isSignedIn() && isValidId(reservationId) && (
+        existing().userId == request.auth.uid ||
+        existing().venueOwnerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        existing().venueOwnerId == request.auth.uid
+      );
+
+      allow create: if isVerified()
+        && isValidId(reservationId)
+        && isValidReservation(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'confirmed'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(reservationId)
+        && isValidReservation(incoming())
+        && existing().status != 'cancelled'
+        && existing().status != 'completed'
+        && incoming().userId == existing().userId
+        && incoming().venueOwnerId == existing().venueOwnerId
+        && incoming().venueId == existing().venueId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().userId == request.auth.uid && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().venueOwnerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tableAssignment', 'updatedAt']))
+        );
+
+      allow delete: if isVerified()
+        && isValidId(reservationId)
+        && existing().userId == request.auth.uid;
+    }
+  }
+}

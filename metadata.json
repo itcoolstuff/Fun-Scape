@@ -1,0 +1,6 @@
+{
+  "name": "SphereHouse",
+  "description": "Immersive 3D virtual hospitality tours, barcode tour creation, nearby Google Maps venue discovery, owner-curated live events, and reservations for bars, hotels, and restaurants.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
