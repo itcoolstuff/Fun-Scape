@@ -25,11 +25,13 @@ export const MyBookingsDrawer: React.FC<MyBookingsDrawerProps> = ({
   onReservationUpdated,
 }) => {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   if (!open) return null;
 
   const handleCancel = async (res: ReservationRecord) => {
     setCancellingId(res.id);
+    setCancelError(null);
     try {
       await updateDoc(doc(db, 'reservations', res.id), {
         status: 'cancelled',
@@ -37,7 +39,11 @@ export const MyBookingsDrawer: React.FC<MyBookingsDrawerProps> = ({
       });
       onReservationUpdated(res.id, 'cancelled');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `reservations/${res.id}`);
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `reservations/${res.id}`);
+      } catch {
+        setCancelError('Unable to cancel this reservation right now. Please try again.');
+      }
     } finally {
       setCancellingId(null);
     }
@@ -67,6 +73,11 @@ export const MyBookingsDrawer: React.FC<MyBookingsDrawerProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {cancelError && (
+            <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+              {cancelError}
+            </div>
+          )}
           {!user ? (
             <div className="p-6 rounded-xl bg-[#161A24] border border-white/10 text-center space-y-3">
               <p className="text-sm text-[#B5BCC9]">

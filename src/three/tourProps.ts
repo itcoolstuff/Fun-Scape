@@ -150,18 +150,18 @@ export function createCompassPedestal(
   group.add(needle);
   disposables.push(hubGeo, ptrGeo);
 
-  // 7. Optical glass cover dome (low-cost fallback on software WebGL)
+  // 7. Optical glass cover dome (single-pass reflective clearcoat avoids costly per-frame transmission pass)
   const glassGeo = new THREE.CylinderGeometry(0.98, 0.98, 0.014, 48);
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    roughness: 0.08,
-    metalness: 0.0,
-    transmission: isSoftwareGl ? 0 : 0.88,
+    color: 0xeef4ff,
+    roughness: 0.06,
+    metalness: 0.05,
     transparent: true,
-    opacity: isSoftwareGl ? 0.2 : 1,
+    opacity: isSoftwareGl ? 0.18 : 0.24,
     ior: 1.52,
-    thickness: 0.25,
     clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 1.35,
     depthWrite: false,
   });
   const glassMesh = new THREE.Mesh(glassGeo, glassMat);

@@ -1,6 +1,6 @@
 /**
  * Security Rules Verification Contract (Dirty Dozen Assertions)
- * Run against Firebase Rules Emulator if installed, or audited statically alongside ESLint security-rules plugin.
+ * Audited statically alongside @firebase/eslint-plugin-security-rules.
  */
 
 export const DIRTY_DOZEN_CASES = [
@@ -15,5 +15,5 @@ export const DIRTY_DOZEN_CASES = [
   { name: 'Client-forged createdAt timestamp', expected: 'PERMISSION_DENIED' },
   { name: 'Update reservation after terminal cancelled status', expected: 'PERMISSION_DENIED' },
   { name: 'Guest mutating tableAssignment during cancel action', expected: 'PERMISSION_DENIED' },
-  { name: 'Value poisoning oversized description (>600 chars)', expected: 'PERMISSION_DENIED' },
+  { name: 'Value poisoning javascript:/blob: URL inside scenes[1].mediaUrl', expected: 'PERMISSION_DENIED' },
 ] as const;

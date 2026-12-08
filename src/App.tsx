@@ -41,16 +41,18 @@ import {
 } from './components/ReservationModal';
 import { MyBookingsDrawer } from './components/MyBookingsDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { sanitizeMediaUrl } from './utils/tourSecurity';
 
 const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || '';
 
 function buildScenesFromTourRecord(tour: TourVenueRecord): TourScene[] {
   return tour.scenes.map((s, idx) => {
     const nextScene = tour.scenes[(idx + 1) % tour.scenes.length];
-    const resolvedAsset =
+    const safeStoredUrl = sanitizeMediaUrl(s.mediaUrl, { allowBlob: false });
+    const presetFallback =
       PANORAMA_ASSETS[s.presetKey as keyof typeof PANORAMA_ASSETS] ||
-      s.mediaUrl ||
       PANORAMA_ASSETS.speakeasy_bar;
+    const resolvedUrl = safeStoredUrl || presetFallback;
 
     return {
       id: s.id,
@@ -58,7 +60,7 @@ function buildScenesFromTourRecord(tour: TourVenueRecord): TourScene[] {
       subtitle: `${tour.name} · Barcode ${tour.barcodeCode}`,
       mediaType: s.mediaType,
       presetKey: s.presetKey,
-      mediaUrl: s.mediaUrl || resolvedAsset,
+      mediaUrl: resolvedUrl,
       initialYawDeg: s.yawDeg || 0,
       initialPitchDeg: s.pitchDeg || 0,
       hotspots: [

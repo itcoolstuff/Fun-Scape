@@ -57,6 +57,7 @@ export const EventsDirectory: React.FC<EventsDirectoryProps> = ({
   const [isHappeningNow, setIsHappeningNow] = useState(true);
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const filteredEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -107,6 +108,7 @@ export const EventsDirectory: React.FC<EventsDirectoryProps> = ({
       updatedAt: serverTimestamp(),
     };
 
+    setFormError(null);
     try {
       await setDoc(doc(db, 'venue_events', cleanId), payload);
       onEventCreated({ id: cleanId, ...payload });
@@ -114,7 +116,11 @@ export const EventsDirectory: React.FC<EventsDirectoryProps> = ({
       setTitle('');
       setDescription('');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `venue_events/${cleanId}`);
+      try {
+        handleFirestoreError(err, OperationType.CREATE, `venue_events/${cleanId}`);
+      } catch {
+        setFormError('Unable to publish event. Confirm you are signed in with a verified email and valid event details.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -280,6 +286,12 @@ export const EventsDirectory: React.FC<EventsDirectoryProps> = ({
               className="w-full px-3 py-2 rounded-lg bg-[#181C26] border border-white/12 text-sm text-[#F4F3EE] focus:outline-none focus:border-[#D4AF63]"
             />
           </label>
+
+          {formError && (
+            <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+              {formError}
+            </div>
+          )}
 
           <div className="flex justify-end">
             <button

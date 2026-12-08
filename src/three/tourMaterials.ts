@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 
+export interface EquirectangularOptions {
+  maxTextureSize?: number;
+  lowMemoryMode?: boolean;
+}
+
 /**
  * Converts any panoramic or wide photo into a seamless 2:1 equirectangular
  * spherical texture with mirrored seam blending and zenith/nadir grading
@@ -7,14 +12,21 @@ import * as THREE from 'three';
  */
 export function buildEquirectangularTextureFromImage(
   img: HTMLImageElement,
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  options: EquirectangularOptions = {}
 ): THREE.CanvasTexture {
-  const width = 2048;
-  const height = 1024;
+  const maxTex = options.maxTextureSize && options.maxTextureSize > 0 ? options.maxTextureSize : 4096;
+  const preferredWidth = options.lowMemoryMode ? 1024 : 2048;
+  const width = Math.min(preferredWidth, maxTex);
+  const height = Math.round(width / 2);
+
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Unable to acquire 2D canvas context for panorama texture.');
+  }
 
   // Rich warm-dark architectural base fill
   const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
@@ -26,39 +38,48 @@ export function buildEquirectangularTextureFromImage(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Tile the panorama horizontally with alternating mirror wrap so the 360 seam is seamless
+  const srcWidth = img.naturalWidth || img.width || width;
+  const srcHeight = img.naturalHeight || img.height || height;
+  const aspectRatio = srcWidth / Math.max(srcHeight, 1);
+
   const bandTop = Math.round(height * 0.14);
   const bandHeight = Math.round(height * 0.72);
-  const halfW = width / 2;
+  const fadePad = Math.round(height * 0.11);
 
-  ctx.save();
-  ctx.drawImage(img, 0, bandTop, halfW, bandHeight);
-  // Mirrored second half eliminates hard 180-degree seam discontinuities
-  ctx.translate(width, 0);
-  ctx.scale(-1, 1);
-  ctx.drawImage(img, 0, bandTop, halfW, bandHeight);
-  ctx.restore();
+  if (aspectRatio >= 1.9 && aspectRatio <= 2.15) {
+    // True 2:1 equirectangular panorama: draw full frame directly
+    ctx.drawImage(img, 0, 0, width, height);
+  } else {
+    // Wide/standard photo: mirror-tile horizontally so there is zero 180-degree seam
+    const halfW = width / 2;
+    ctx.save();
+    ctx.drawImage(img, 0, bandTop, halfW, bandHeight);
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(img, 0, bandTop, halfW, bandHeight);
+    ctx.restore();
 
-  // Soft zenith vignette
-  const topFade = ctx.createLinearGradient(0, 0, 0, bandTop + 120);
-  topFade.addColorStop(0, 'rgba(11, 13, 18, 0.96)');
-  topFade.addColorStop(0.55, 'rgba(14, 16, 22, 0.65)');
-  topFade.addColorStop(1, 'rgba(14, 16, 22, 0)');
-  ctx.fillStyle = topFade;
-  ctx.fillRect(0, 0, width, bandTop + 120);
+    // Soft zenith vignette
+    const topFade = ctx.createLinearGradient(0, 0, 0, bandTop + fadePad);
+    topFade.addColorStop(0, 'rgba(11, 13, 18, 0.96)');
+    topFade.addColorStop(0.55, 'rgba(14, 16, 22, 0.65)');
+    topFade.addColorStop(1, 'rgba(14, 16, 22, 0)');
+    ctx.fillStyle = topFade;
+    ctx.fillRect(0, 0, width, bandTop + fadePad);
 
-  // Soft nadir floor fade
-  const bottomStart = bandTop + bandHeight - 110;
-  const bottomFade = ctx.createLinearGradient(0, bottomStart, 0, height);
-  bottomFade.addColorStop(0, 'rgba(12, 11, 10, 0)');
-  bottomFade.addColorStop(0.55, 'rgba(12, 11, 10, 0.72)');
-  bottomFade.addColorStop(1, 'rgba(9, 10, 14, 0.98)');
-  ctx.fillStyle = bottomFade;
-  ctx.fillRect(0, bottomStart, width, height - bottomStart);
+    // Soft nadir floor fade
+    const bottomStart = bandTop + bandHeight - fadePad;
+    const bottomFade = ctx.createLinearGradient(0, bottomStart, 0, height);
+    bottomFade.addColorStop(0, 'rgba(12, 11, 10, 0)');
+    bottomFade.addColorStop(0.55, 'rgba(12, 11, 10, 0.72)');
+    bottomFade.addColorStop(1, 'rgba(9, 10, 14, 0.98)');
+    ctx.fillStyle = bottomFade;
+    ctx.fillRect(0, bottomStart, width, height - bottomStart);
+  }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = maxAnisotropy;
+  texture.anisotropy = Math.max(1, maxAnisotropy);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.needsUpdate = true;

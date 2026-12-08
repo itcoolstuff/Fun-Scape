@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   Camera,
   CheckCircle2,
   Compass,
@@ -15,11 +16,18 @@ import {
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
+import { db, handleFirestoreError, OperationType, storage } from '../firebase';
 import { PANORAMA_ASSETS, SAMPLE_BARCODE_PRESETS } from '../data/tourPresets';
 import { MediaType, TourScene, TourVenueRecord, VenueCategory } from '../types/venue';
 import { useAutocompleteSuggestions } from '../hooks/useAutocompleteSuggestions';
 import { useMapsLibrary } from '@vis.gl/react-google-maps';
+import {
+  sanitizeBarcodeText,
+  sanitizeMediaUrl,
+  validateBarcodeImageFile,
+  validateTourMediaFile,
+} from '../utils/tourSecurity';
 
 interface BarcodeTourStudioProps {
   user: User | null;
@@ -35,6 +43,9 @@ interface DraftScene {
   mediaType: MediaType;
   presetKey: keyof typeof PANORAMA_ASSETS;
   localPreviewUrl: string;
+  file?: File;
+  uploadedUrl?: string;
+  uploadProgress?: number;
   yawDeg: number;
   pitchDeg: number;
 }
@@ -82,13 +93,23 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
 
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scanStatus, setScanStatus] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [publishMessage, setPublishMessage] = useState<string | null>(null);
+  const [publishError, setPublishError] = useState<string | null>(null);
   const [qrPreviewDataUrl, setQrPreviewDataUrl] = useState<string>('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanLoopRef = useRef<number>(0);
+  const blobUrlsRef = useRef<Set<string>>(new Set());
+
+  const revokeBlobUrl = (url: string | undefined) => {
+    if (url && url.startsWith('blob:')) {
+      URL.revokeObjectURL(url);
+      blobUrlsRef.current.delete(url);
+    }
+  };
 
   // Generate scannable QR code image for the active barcode payload
   useEffect(() => {
@@ -122,37 +143,47 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
   useEffect(() => {
     return () => {
       stopCamera();
+      blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      blobUrlsRef.current.clear();
     };
   }, []);
 
   const applyDecodedBarcode = (rawCode: string) => {
-    const clean = rawCode.trim().slice(0, 128);
+    const clean = sanitizeBarcodeText(rawCode);
+    if (!clean) {
+      setScanStatus('Decoded barcode payload was empty or contained invalid characters.');
+      stopCamera();
+      return;
+    }
     setBarcodeCode(clean);
     const matchedPreset = SAMPLE_BARCODE_PRESETS.find((p) => p.code === clean);
     if (matchedPreset) {
       setVenueName(matchedPreset.defaultTitle);
       setCategory(matchedPreset.category);
       setDescription(matchedPreset.description);
-      setScenes([
-        {
-          id: 'scene-1',
-          title: 'Primary Interior Panorama',
-          mediaType: 'photo',
-          presetKey: matchedPreset.presetKey as keyof typeof PANORAMA_ASSETS,
-          localPreviewUrl: matchedPreset.mediaUrl,
-          yawDeg: 0,
-          pitchDeg: 0,
-        },
-        {
-          id: 'scene-2',
-          title: 'Connected Venue Wing',
-          mediaType: 'photo',
-          presetKey: matchedPreset.presetKey as keyof typeof PANORAMA_ASSETS,
-          localPreviewUrl: matchedPreset.secondaryMediaUrl,
-          yawDeg: 30,
-          pitchDeg: 0,
-        },
-      ]);
+      setScenes((prev) => {
+        prev.forEach((s) => revokeBlobUrl(s.localPreviewUrl));
+        return [
+          {
+            id: 'scene-1',
+            title: 'Primary Interior Panorama',
+            mediaType: 'photo',
+            presetKey: matchedPreset.presetKey as keyof typeof PANORAMA_ASSETS,
+            localPreviewUrl: matchedPreset.mediaUrl,
+            yawDeg: 0,
+            pitchDeg: 0,
+          },
+          {
+            id: 'scene-2',
+            title: 'Connected Venue Wing',
+            mediaType: 'photo',
+            presetKey: matchedPreset.presetKey as keyof typeof PANORAMA_ASSETS,
+            localPreviewUrl: matchedPreset.secondaryMediaUrl,
+            yawDeg: 30,
+            pitchDeg: 0,
+          },
+        ];
+      });
     }
     setScanStatus(`Decoded barcode: ${clean}`);
     stopCamera();
@@ -161,7 +192,9 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
   const startCameraScan = async () => {
     setScanStatus(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setScanStatus('Camera access is not available in this browser. Upload a barcode image or select a preset.');
+      setScanStatus(
+        'Camera access is not available in this browser. Upload a barcode image or select a preset.'
+      );
       return;
     }
 
@@ -205,7 +238,15 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
 
   const handleBarcodeImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+
+    const validation = validateBarcodeImageFile(file);
+    if (!validation.valid) {
+      setScanStatus(validation.error || 'Invalid barcode image.');
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
@@ -221,10 +262,12 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
         if (qr?.data) {
           applyDecodedBarcode(qr.data);
         } else {
-          // Fallback to file-derived establishment code if 1D barcode image
           const fallbackCode = `SH-SCAN-${file.name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12).toUpperCase() || '01'}`;
           applyDecodedBarcode(fallbackCode);
         }
+      };
+      img.onerror = () => {
+        setScanStatus('Could not decode the uploaded barcode image.');
       };
       img.src = String(reader.result);
     };
@@ -236,20 +279,35 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const isVideo = file.type.startsWith('video/');
+
+    setMediaError(null);
+    setPublishError(null);
+
+    const validation = validateTourMediaFile(file);
+    if (!validation.valid || !validation.mediaType) {
+      setMediaError(validation.error || 'Invalid media file.');
+      return;
+    }
+
     const objectUrl = URL.createObjectURL(file);
+    blobUrlsRef.current.add(objectUrl);
+
     setScenes((prev) =>
-      prev.map((s, idx) =>
-        idx === sceneIdx
-          ? {
-              ...s,
-              mediaType: isVideo ? 'video' : 'photo',
-              localPreviewUrl: objectUrl,
-              title: s.title || file.name.replace(/\.[^.]+$/, ''),
-            }
-          : s
-      )
+      prev.map((s, idx) => {
+        if (idx !== sceneIdx) return s;
+        revokeBlobUrl(s.localPreviewUrl);
+        return {
+          ...s,
+          mediaType: validation.mediaType!,
+          localPreviewUrl: objectUrl,
+          file,
+          uploadedUrl: undefined,
+          uploadProgress: undefined,
+          title: s.title || file.name.replace(/\.[^.]+$/, ''),
+        };
+      })
     );
   };
 
@@ -304,7 +362,7 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
         subtitle: `Barcode ${barcodeCode}`,
         mediaType: s.mediaType,
         presetKey: s.presetKey,
-        mediaUrl: s.localPreviewUrl,
+        mediaUrl: s.uploadedUrl || s.localPreviewUrl,
         initialYawDeg: s.yawDeg,
         initialPitchDeg: s.pitchDeg,
         hotspots: [
@@ -353,13 +411,54 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
         title: s.title,
         mediaType: s.mediaType,
         presetKey: s.presetKey,
-        mediaUrl: PANORAMA_ASSETS[s.presetKey],
+        mediaUrl: s.uploadedUrl || s.localPreviewUrl,
         yawDeg: s.yawDeg,
         pitchDeg: s.pitchDeg,
       })),
       isPublished: true,
     };
     onPreviewTour(previewTour, buildLocalPreviewScenes());
+  };
+
+  const uploadSceneFileToStorage = (
+    sceneItem: DraftScene,
+    sceneIdx: number,
+    ownerUid: string,
+    tourId: string
+  ): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      if (!sceneItem.file) {
+        reject(new Error('Missing file reference for upload.'));
+        return;
+      }
+      const safeName = sceneItem.file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+      const path = `tour_media/${ownerUid}/${tourId}/${sceneItem.id}_${safeName}`;
+      const fileRef = storageRef(storage, path);
+      const task = uploadBytesResumable(fileRef, sceneItem.file, {
+        contentType: sceneItem.file.type || (sceneItem.mediaType === 'video' ? 'video/mp4' : 'image/jpeg'),
+      });
+
+      task.on(
+        'state_changed',
+        (snap) => {
+          const pct = Math.round((snap.bytesTransferred / Math.max(snap.totalBytes, 1)) * 100);
+          setScenes((prev) =>
+            prev.map((item, i) => (i === sceneIdx ? { ...item, uploadProgress: pct } : item))
+          );
+        },
+        (err) => {
+          reject(err);
+        },
+        async () => {
+          try {
+            const downloadUrl = await getDownloadURL(task.snapshot.ref);
+            resolve(downloadUrl);
+          } catch (err) {
+            reject(err);
+          }
+        }
+      );
+    });
   };
 
   const handlePublishToCloud = async (e: React.FormEvent) => {
@@ -371,46 +470,91 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
 
     setPublishing(true);
     setPublishMessage(null);
+    setPublishError(null);
     const cleanId = `tour_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-    const payload = {
-      ownerId: user.uid,
-      ownerName: (user.displayName || user.email || 'Owner').slice(0, 80),
-      name: venueName.trim().slice(0, 120),
-      category,
-      barcodeCode: barcodeCode.trim().slice(0, 128),
-      placeId: (placeId || cleanId).slice(0, 128),
-      address: address.trim().slice(0, 200),
-      lat: coords.lat,
-      lng: coords.lng,
-      description: description.trim().slice(0, 600),
-      mediaType: (scenes.some((s) => s.mediaType === 'video') ? 'video' : 'photo') as MediaType,
-      sceneCount: scenes.length,
-      scenes: scenes.map((s) => ({
-        id: s.id,
-        title: s.title.trim().slice(0, 80),
-        mediaType: s.mediaType,
-        presetKey: s.presetKey,
-        // Persist canonical path (local blob URLs stay in-session via preview override)
-        mediaUrl: PANORAMA_ASSETS[s.presetKey],
-        yawDeg: s.yawDeg,
-        pitchDeg: s.pitchDeg,
-      })),
-      isPublished: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
     try {
-      await setDoc(doc(db, 'tour_venues', cleanId), payload);
+      const resolvedScenes: TourVenueRecord['scenes'] = [];
+
+      for (let i = 0; i < scenes.length; i++) {
+        const s = scenes[i];
+        let finalUrl = s.uploadedUrl;
+
+        if (!finalUrl && s.file) {
+          finalUrl = await uploadSceneFileToStorage(s, i, user.uid, cleanId);
+          setScenes((prev) =>
+            prev.map((item, idx) =>
+              idx === i ? { ...item, uploadedUrl: finalUrl, uploadProgress: 100 } : item
+            )
+          );
+        } else if (!finalUrl) {
+          finalUrl = s.localPreviewUrl;
+        }
+
+        const safePersistedUrl = sanitizeMediaUrl(finalUrl, { allowBlob: false });
+        if (!safePersistedUrl) {
+          throw new Error(
+            `Room "${s.title}" does not have a persistent cloud media URL. Please re-upload or choose a preset.`
+          );
+        }
+
+        resolvedScenes.push({
+          id: s.id,
+          title: s.title.trim().slice(0, 80),
+          mediaType: s.mediaType,
+          presetKey: s.presetKey,
+          mediaUrl: safePersistedUrl,
+          yawDeg: s.yawDeg,
+          pitchDeg: s.pitchDeg,
+        });
+      }
+
+      const payload = {
+        ownerId: user.uid,
+        ownerName: (user.displayName || user.email || 'Owner').slice(0, 80),
+        name: venueName.trim().slice(0, 120),
+        category,
+        barcodeCode: sanitizeBarcodeText(barcodeCode),
+        placeId: (placeId || cleanId).slice(0, 128),
+        address: address.trim().slice(0, 200),
+        lat: coords.lat,
+        lng: coords.lng,
+        description: description.trim().slice(0, 600),
+        mediaType: (resolvedScenes.some((s) => s.mediaType === 'video') ? 'video' : 'photo') as MediaType,
+        sceneCount: resolvedScenes.length,
+        scenes: resolvedScenes,
+        isPublished: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      try {
+        await setDoc(doc(db, 'tour_venues', cleanId), payload);
+      } catch (firestoreErr) {
+        try {
+          handleFirestoreError(firestoreErr, OperationType.CREATE, `tour_venues/${cleanId}`);
+        } catch {
+          throw new Error(
+            'Database rejected publishing this tour. Verify your Google account has a verified email and valid fields.'
+          );
+        }
+      }
+
       const publishedRecord: TourVenueRecord = {
         id: cleanId,
         ...payload,
       };
       onTourPublished(publishedRecord);
-      setPublishMessage('3D virtual tour published to SphereHouse directory and nearby map.');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `tour_venues/${cleanId}`);
+      setPublishMessage('3D virtual tour published with persistent media to SphereHouse directory.');
+    } catch (err: unknown) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      if (rawMsg.includes('storage/')) {
+        setPublishError(
+          `Cloud media upload failed (${rawMsg}). Ensure Firebase Storage is enabled and storage.rules are deployed for this project.`
+        );
+      } else {
+        setPublishError(rawMsg || 'Unable to publish 3D tour. Please check your media files and try again.');
+      }
     } finally {
       setPublishing(false);
     }
@@ -474,7 +618,7 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
                 <span>Upload Barcode Photo</span>
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/png,image/jpeg,image/webp"
                   onChange={handleBarcodeImageUpload}
                   className="hidden"
                 />
@@ -589,6 +733,8 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
                 <input
                   type="text"
                   required
+                  minLength={3}
+                  maxLength={128}
                   value={barcodeCode}
                   onChange={(e) => setBarcodeCode(e.target.value)}
                   className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#181C26] border border-white/12 text-sm text-[#F4F3EE] font-mono-tabular focus:outline-none focus:border-[#D4AF63]"
@@ -697,92 +843,125 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
               </button>
             </div>
 
+            {mediaError && (
+              <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                <span>{mediaError}</span>
+              </div>
+            )}
+
             <div className="space-y-3">
               {scenes.map((scene, idx) => (
                 <div
                   key={scene.id}
-                  className="p-3.5 rounded-lg bg-[#181C26] border border-white/10 flex flex-col sm:flex-row sm:items-center gap-3"
+                  className="p-3.5 rounded-lg bg-[#181C26] border border-white/10 space-y-2"
                 >
-                  <div className="w-24 h-16 rounded-md overflow-hidden bg-[#0E1118] shrink-0 border border-white/10 flex items-center justify-center">
-                    {scene.mediaType === 'video' ? (
-                      <Video className="w-6 h-6 text-[#D4AF63]" />
-                    ) : (
-                      <img
-                        src={scene.localPreviewUrl}
-                        alt={scene.title}
-                        className="w-full h-full object-cover"
-                      />
-                    )}
-                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <div className="w-24 h-16 rounded-md overflow-hidden bg-[#0E1118] shrink-0 border border-white/10 flex items-center justify-center">
+                      {scene.mediaType === 'video' ? (
+                        <Video className="w-6 h-6 text-[#D4AF63]" />
+                      ) : (
+                        <img
+                          src={scene.localPreviewUrl}
+                          alt={scene.title}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
 
-                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <input
-                      type="text"
-                      required
-                      value={scene.title}
-                      onChange={(e) =>
-                        setScenes((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, title: e.target.value } : item
-                          )
-                        )
-                      }
-                      placeholder="Room title"
-                      className="px-2.5 py-1.5 rounded bg-[#11151E] border border-white/12 text-xs text-[#F4F3EE]"
-                    />
-                    <select
-                      value={scene.presetKey}
-                      onChange={(e) => {
-                        const key = e.target.value as keyof typeof PANORAMA_ASSETS;
-                        setScenes((prev) =>
-                          prev.map((item, i) =>
-                            i === idx
-                              ? {
-                                  ...item,
-                                  presetKey: key,
-                                  mediaType: 'photo',
-                                  localPreviewUrl: PANORAMA_ASSETS[key],
-                                }
-                              : item
-                          )
-                        );
-                      }}
-                      className="px-2.5 py-1.5 rounded bg-[#11151E] border border-white/12 text-xs text-[#F4F3EE]"
-                    >
-                      <option value="speakeasy_bar">Preset: Onyx Cocktail Bar</option>
-                      <option value="rooftop_lounge">Preset: Rooftop Terrace</option>
-                      <option value="hotel_lobby">Preset: Boutique Hotel Lobby</option>
-                      <option value="hotel_suite">Preset: Skyline Penthouse Suite</option>
-                      <option value="fine_dining">Preset: Vaulted Dining Room</option>
-                      <option value="omakase_counter">Preset: Hinoki Omakase Counter</option>
-                    </select>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#222836] hover:bg-[#2C3345] text-xs text-[#EAE6DC] cursor-pointer whitespace-nowrap">
-                      <ImagePlus className="w-3.5 h-3.5 text-[#D4AF63]" />
-                      <span>Photo/Video</span>
+                    <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <input
-                        type="file"
-                        accept="image/*,video/*"
-                        onChange={(e) => handleMediaFileUpload(idx, e)}
-                        className="hidden"
-                      />
-                    </label>
-
-                    {scenes.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setScenes((prev) => prev.filter((_, i) => i !== idx))
+                        type="text"
+                        required
+                        maxLength={80}
+                        value={scene.title}
+                        onChange={(e) =>
+                          setScenes((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, title: e.target.value } : item
+                            )
+                          )
                         }
-                        className="p-1.5 rounded bg-[#222836] text-[#9DA4B2] hover:text-red-400"
-                        title="Remove Room"
+                        placeholder="Room title"
+                        className="px-2.5 py-1.5 rounded bg-[#11151E] border border-white/12 text-xs text-[#F4F3EE]"
+                      />
+                      <select
+                        value={scene.presetKey}
+                        onChange={(e) => {
+                          const key = e.target.value as keyof typeof PANORAMA_ASSETS;
+                          setScenes((prev) =>
+                            prev.map((item, i) => {
+                              if (i !== idx) return item;
+                              revokeBlobUrl(item.localPreviewUrl);
+                              return {
+                                ...item,
+                                presetKey: key,
+                                mediaType: 'photo',
+                                localPreviewUrl: PANORAMA_ASSETS[key],
+                                file: undefined,
+                                uploadedUrl: undefined,
+                                uploadProgress: undefined,
+                              };
+                            })
+                          );
+                        }}
+                        className="px-2.5 py-1.5 rounded bg-[#11151E] border border-white/12 text-xs text-[#F4F3EE]"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                        <option value="speakeasy_bar">Preset: Onyx Cocktail Bar</option>
+                        <option value="rooftop_lounge">Preset: Rooftop Terrace</option>
+                        <option value="hotel_lobby">Preset: Boutique Hotel Lobby</option>
+                        <option value="hotel_suite">Preset: Skyline Penthouse Suite</option>
+                        <option value="fine_dining">Preset: Vaulted Dining Room</option>
+                        <option value="omakase_counter">Preset: Hinoki Omakase Counter</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#222836] hover:bg-[#2C3345] text-xs text-[#EAE6DC] cursor-pointer whitespace-nowrap">
+                        <ImagePlus className="w-3.5 h-3.5 text-[#D4AF63]" />
+                        <span>Photo/Video</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"
+                          onChange={(e) => handleMediaFileUpload(idx, e)}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {scenes.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setScenes((prev) => {
+                              const target = prev[idx];
+                              revokeBlobUrl(target?.localPreviewUrl);
+                              return prev.filter((_, i) => i !== idx);
+                            })
+                          }
+                          className="p-1.5 rounded bg-[#222836] text-[#9DA4B2] hover:text-red-400"
+                          title="Remove Room"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {scene.file && (
+                    <div className="flex items-center justify-between text-[11px] text-[#9DA4B2] pt-1">
+                      <span className="truncate max-w-[280px]">
+                        Attached {scene.mediaType}: {scene.file.name} (
+                        {(scene.file.size / (1024 * 1024)).toFixed(2)} MB)
+                      </span>
+                      {typeof scene.uploadProgress === 'number' && (
+                        <span className="font-mono-tabular text-[#D4AF63]">
+                          {scene.uploadProgress === 100
+                            ? 'Uploaded'
+                            : `Uploading ${scene.uploadProgress}%`}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -795,11 +974,18 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
             </div>
           )}
 
+          {publishError && (
+            <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>{publishError}</span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <span className="text-xs text-[#8E96A5]">
               {user
                 ? `Signed in as ${user.displayName || user.email}`
-                : 'Sign in with Google when ready to save to cloud directory.'}
+                : 'Sign in with Google when ready to upload & save to cloud directory.'}
             </span>
             <div className="flex items-center gap-2.5">
               <button
@@ -815,7 +1001,7 @@ export const BarcodeTourStudio: React.FC<BarcodeTourStudioProps> = ({
                 className="px-5 py-2 rounded-lg bg-[#D4AF63] hover:bg-[#E2BE74] text-xs font-semibold text-[#0B0D11] disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 {publishing
-                  ? 'Publishing...'
+                  ? 'Uploading & Publishing...'
                   : user
                   ? 'Publish 3D Venue Tour'
                   : 'Sign In & Publish Tour'}

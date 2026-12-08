@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { NearbyPlaceItem, TourVenueRecord, VenueCategory } from '../types/venue';
 import { checkQuotaError, useAutocompleteSuggestions } from '../hooks/useAutocompleteSuggestions';
+import { sanitizeExternalHttpsUrl } from '../utils/tourSecurity';
 
 interface NearbyVenuesMapProps {
   barcodeTours: TourVenueRecord[];
@@ -581,17 +582,21 @@ export const NearbyVenuesMap: React.FC<NearbyVenuesMapProps> = ({
                     >
                       Reserve
                     </button>
-                    {selectedPlace.googleMapsURI && (
-                      <a
-                        href={selectedPlace.googleMapsURI}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 text-xs text-slate-700"
-                      >
-                        <span>Maps</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
+                    {(() => {
+                      const safeMapHref = sanitizeExternalHttpsUrl(selectedPlace.googleMapsURI);
+                      if (!safeMapHref) return null;
+                      return (
+                        <a
+                          href={safeMapHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 text-xs text-slate-700"
+                        >
+                          <span>Maps</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      );
+                    })()}
                   </div>
                 </div>
               </InfoWindow>

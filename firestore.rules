@@ -27,6 +27,24 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isValidTourScene(scene) {
+      return scene is map
+        && scene.keys().hasAll([
+          'id', 'title', 'mediaType', 'presetKey', 'mediaUrl', 'yawDeg', 'pitchDeg'
+        ])
+        && scene.keys().hasOnly([
+          'id', 'title', 'mediaType', 'presetKey', 'mediaUrl', 'yawDeg', 'pitchDeg'
+        ])
+        && scene.id is string && scene.id.size() >= 1 && scene.id.size() <= 64
+        && scene.title is string && scene.title.size() >= 1 && scene.title.size() <= 80
+        && scene.mediaType in ['photo', 'video']
+        && scene.presetKey is string && scene.presetKey.size() >= 1 && scene.presetKey.size() <= 64
+        && scene.mediaUrl is string && scene.mediaUrl.size() >= 5 && scene.mediaUrl.size() <= 1024
+        && (scene.mediaUrl.matches('^https://.*') || scene.mediaUrl.matches('^/src/assets/images/.*'))
+        && scene.yawDeg is number && scene.yawDeg >= -360 && scene.yawDeg <= 360
+        && scene.pitchDeg is number && scene.pitchDeg >= -90 && scene.pitchDeg <= 90;
+    }
+
     // Validation Blueprint: TourVenue
     function isValidTourVenue(data) {
       return data.keys().hasAll([
@@ -54,7 +72,15 @@ service cloud.firestore {
       && data.mediaType in ['photo', 'video']
       && data.sceneCount is number && data.sceneCount >= 1 && data.sceneCount <= 8
       && data.scenes is list && data.scenes.size() >= 1 && data.scenes.size() <= 8
-      && data.scenes[0] is map
+      && data.sceneCount == data.scenes.size()
+      && isValidTourScene(data.scenes[0])
+      && (data.scenes.size() < 2 || isValidTourScene(data.scenes[1]))
+      && (data.scenes.size() < 3 || isValidTourScene(data.scenes[2]))
+      && (data.scenes.size() < 4 || isValidTourScene(data.scenes[3]))
+      && (data.scenes.size() < 5 || isValidTourScene(data.scenes[4]))
+      && (data.scenes.size() < 6 || isValidTourScene(data.scenes[5]))
+      && (data.scenes.size() < 7 || isValidTourScene(data.scenes[6]))
+      && (data.scenes.size() < 8 || isValidTourScene(data.scenes[7]))
       && data.isPublished is bool
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -75,7 +101,7 @@ service cloud.firestore {
         'dressCode', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.ownerId)
-      && data.venueId is string && data.venueId.size() >= 2 && data.venueId.size() <= 128
+      && isValidId(data.venueId)
       && data.venueName is string && data.venueName.size() >= 2 && data.venueName.size() <= 120
       && data.venueCategory in ['bar', 'hotel', 'restaurant']
       && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
@@ -107,12 +133,13 @@ service cloud.firestore {
         'confirmationCode', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.userId)
-      && data.venueOwnerId is string && data.venueOwnerId.size() >= 2 && data.venueOwnerId.size() <= 128
-      && data.venueId is string && data.venueId.size() >= 2 && data.venueId.size() <= 128
+      && isValidId(data.venueOwnerId)
+      && isValidId(data.venueId)
       && data.venueName is string && data.venueName.size() >= 2 && data.venueName.size() <= 120
       && data.venueCategory in ['bar', 'hotel', 'restaurant']
       && data.guestName is string && data.guestName.size() >= 2 && data.guestName.size() <= 80
       && data.guestEmail is string && data.guestEmail.size() >= 5 && data.guestEmail.size() <= 120
+      && data.guestEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
       && data.partySize is number && data.partySize >= 1 && data.partySize <= 24
       && data.date is string && data.date.size() >= 4 && data.date.size() <= 32
       && data.timeSlot is string && data.timeSlot.size() >= 2 && data.timeSlot.size() <= 32

@@ -59,6 +59,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
   );
   const [submitting, setSubmitting] = useState(false);
   const [confirmedCode, setConfirmedCode] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   if (!target) return null;
 
@@ -96,6 +97,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
       updatedAt: serverTimestamp(),
     };
 
+    setSubmitError(null);
     try {
       await setDoc(doc(db, 'reservations', resId), payload);
       setConfirmedCode(code);
@@ -104,7 +106,11 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
         ...payload,
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `reservations/${resId}`);
+      try {
+        handleFirestoreError(err, OperationType.CREATE, `reservations/${resId}`);
+      } catch {
+        setSubmitError('Unable to save reservation. Please verify your email and form details.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -263,6 +269,12 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                 className="w-full px-3 py-2 rounded-lg bg-[#181C26] border border-white/12 text-sm text-[#F4F3EE]"
               />
             </label>
+
+            {submitError && (
+              <div className="p-3 rounded-lg bg-red-950/50 border border-red-500/40 text-xs text-red-200">
+                {submitError}
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-3 pt-2">
               <span className="text-[11px] text-[#8E96A5]">
